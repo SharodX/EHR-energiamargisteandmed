@@ -1,0 +1,399 @@
+EHR ENERGIAMÄRGISTE ENERGIAKANDJATE ANDMED - DOCUMENT API
+==========================================================
+Koostatud: 2026-03-30
+Kontakt: Raimo Simson, Taristuministeerium
+
+
+1. ÜLEVAADE
+============
+
+Kaustas on CSV-fail, mis sisaldab Eesti hoonete energiamärgiste
+energiakandjate andmeid. Andmed on saadud EHR (Ehitisregister)
+Document API-st märtsis 2026.
+
+Andmestik katab uue vormi energiamärgiseid (dotyID 11583 = ETA B,
+dotyID 11584 = KEK B):
+  - 6 824 unikaalset hoonet
+  - 7 516 unikaalset energiamärgist
+  - 44 961 energiakandja rida (ühe märgise kohta mitu rida - üks iga
+    energiakandja ja aasta kombinatsiooni kohta)
+
+ETA/KEK jaotus:
+  - ETA: 20 971 rida
+  - KEK: 23 989 rida
+
+NB! See andmestik katab ainult uue vormi märgiseid. Vana vormi
+märgiste (dotyID 11566–11577) energiakandjate andmed on eraldi
+andmestikus, mis saadi EHR v2 buildingData API-st (vt eraldi kausta).
+
+
+2. FAILID
+=========
+
+carrier_data.csv (6.6 MB, 44 961 rida)
+  Üks rida = üks energiakandja × üks aasta ühe energiamärgise kohta.
+  KEK-märgistel võib olla kuni 3 aastat andmeid sama kandja kohta.
+
+scrape_document_api.py (~15 KB)
+  Python skript andmete kogumiseks. Nõuab autentimist (vt p 3.3).
+
+
+3. ANDMEALLIKAD JA PROTSESS
+============================
+
+3.1 Lähteandmed - XLSX fail
+----------------------------
+Alusandmestik pärineb EHR-i infoportaalist:
+  https://livekluster.ehr.ee/ui/ehr/v1/infoportal/buildingenergy
+
+Fail "Ehitise energiaklassi andmed.xlsx" (8.1 MB, 68 483 rida) laaditi
+alla veebruari 2026 keskpaigas. See sisaldab kõiki kehtivaid ja kehtivuse
+kaotanud energiamärgiseid koos hoone EHR-koodi, aadressi, dok_nr, ETA/KEK
+väärtuse ja energiaklassiga.
+
+XLSX-ist filtreeriti välja märgised, mille dotyID = 11583 või 11584
+(uue vormi ETA ja KEK). dotyID tuvastatakse dok_nr formaadist:
+  "2411583/05126" → dotyID = 11583.
+
+See andis 7 789 unikaalset dok_nr (märgist).
+
+3.2 API lõpp-punktid
+---------------------
+Document API kasutab kahte järjestikust päringut iga märgise kohta.
+
+SAMM 1 - Märgise metaandmed:
+  GET https://livekluster.ehr.ee/api/document/v1/document/kek/{prefix}/{suffix}
+
+  Kus prefix = dok_nr esimene osa (nt "2411583"), suffix = teine (nt "05126").
+
+  Tagastab JSON-objekti märgise üldandmetega (energiaKlass, etaKekType,
+  etaKekVal, hooneKategooria, energiaValjastKp, piirarvud jne).
+  Sealt saab ka enMargisId, mida läheb vaja teises päringus.
+
+SAMM 2 - Energiakandjate andmed:
+  GET https://livekluster.ehr.ee/api/document/v1/document/{prefix}/{suffix}/kek/{enMargisId}/energiaandmed
+
+  Tagastab massiivi tehnosüsteemidest, igaühel:
+  - liik (TEHNO_SOOJUSA, TEHNO_ELEKLIIK, TEHNO_VENT, TEHNO_JAHUTUSA, TEHNO_TARBEVESI)
+  - technoSystems[] - energiaallika ja -kandja info
+  - aasta1, aasta2, aasta3 - energiatarbimise andmed aastate kaupa
+
+Swagger dokumentatsioon:
+  https://swaggerui.ehr.ee/document_api
+
+3.3 Autentimine - OAuth2/TARA
+-------------------------------
+Document API nõuab autentimist (erinevalt v2 buildingData API-st,
+mis on avalik).
+
+Autentimiseks kasutatakse OAuth2 Authorization Code voogu läbi
+TARA (eesti.ee ID-kaart, Mobiil-ID, Smart-ID):
+
+Keycloak realm:
+  https://livekluster.ehr.ee/auth/realms/eehitus
+
+OAuth2 konfiguratsioon:
+  Client ID:     portal
+  Client type:   public (client secret pole vajalik)
+  Scope:         openid profile email portal
+  Callback URL:  https://oauth.pstmn.io/v1/callback (Postman callback)
+  Grant type:    Authorization Code
+
+Token eluead:
+  Access token:    15 minutit
+  Refresh token:   30 minutit (sliding - iga kasutamisel pikeneb)
+
+Praktiline seadistus Postmanis:
+  1. Ava Postman (desktop versioon)
+  2. Lisa uus request, ava Authorization tab
+  3. Tüüp: OAuth 2.0
+  4. Seadista:
+    - Auth URL:    https://livekluster.ehr.ee/auth/realms/eehitus/protocol/openid-connect/auth
+    - Token URL:   https://livekluster.ehr.ee/auth/realms/eehitus/protocol/openid-connect/token
+    - Client ID:   portal
+    - Scope:       openid profile email portal
+    - Callback URL: https://oauth.pstmn.io/v1/callback
+  5. Klõpsa "Get New Access Token" → avaneb TARA sisselogimise aken
+  6. Logi sisse (ID-kaart, Mobiil-ID või Smart-ID)
+  7. Kopeeri saadud refresh_token
+
+Skripti kasutamisel küsitakse refresh_token käsurealt, edasi toimub
+automaatne token uuendamine kuni 30-minutilise sessiooni piires.
+
+3.4 API vastuse JSON-struktuur
+-------------------------------
+
+SAMM 1 vastus (metaandmed, ühe märgise kohta):
+  {
+    "enMargisId": 5000760,
+    "dokNr": "2411583/00031",
+    "energiaValjastKp": "2024-06-01",
+    "energiaKehtibKuni": "2034-06-01",
+    "energiaKlass": "ENERGIAKL_B",
+    "energiaKlassTxt": "B",
+    "energiaKaalKasutus": 165,
+    "etaKekVal": 165,
+    "etaKekType": "ETA",
+    "hooneKategooria": "VAIKEELAMU_KUNI_120",
+    "hooneKategooriaTxt": "Väikeelamu 120",
+    "rekoAasta": null,
+    "periood": null,
+    "piirarvud": {
+      "kategooria": "VAIKEELAMU_KUNI_120",
+      "A": 0, "B": 145, "C": 165, "D": 185,
+      "E": 235, "F": 285, "G": 350, "H": 420
+    },
+    "lihtsustatudArvutusmeetod": true,
+    ...
+  }
+
+SAMM 2 vastus (energiaandmed, massiiv tehnosüsteemidest):
+  [
+    {
+      "liik": "TEHNO_SOOJUSA",
+      "technoSystems": [
+        {
+          "id": 5508935,
+          "tehnosysteemiliik": "TEHNO_SOOJUSA",
+          "allikasKood": "2507",
+          "allikasTxt": "ahi, kamin, pliit",
+          "energiakandjaKood": "2617",
+          "energiakandjaTxt": "segapuit",
+          "energiakandjaYhik": "kWh",
+          "ehos": { "ehosId": 25574338 }
+        }
+      ],
+      "aasta1": {
+        "tarbitudKogus": 19500.0,
+        "tarbitudErikasutus": 125.0,
+        "exporditudKogus": null,
+        "toodetudKogus": null,
+        "aasta": 2023
+      },
+      "aasta2": {
+        "tarbitudKogus": 19500.0,
+        "tarbitudErikasutus": 125.0,
+        "aasta": 2022
+      },
+      "aasta3": null
+    }
+  ]
+
+Tehnosüsteemide liigid:
+  TEHNO_SOOJUSA     - küttesüsteem (soojusallikas)
+  TEHNO_ELEKLIIK    - elektriliikluse süsteem
+  TEHNO_VENT        - ventilatsioon
+  TEHNO_JAHUTUSA    - jahutussüsteem
+  TEHNO_TARBEVESI   - tarbevee soojendamine
+
+Energiakandjad (energiakandjaTxt):
+  elekter                     - elekter
+  soojus (tõhus kaugküte)     - kaugküte tõhusa kaugkütte võrgust
+  soojus (kaugküte)           - kaugküte (tavaline)
+  vesi (tõhus kaugjahutus)    - kaugjahutus tõhusast võrgust
+  vesi (kaugjahutus)          - kaugjahutus (tavaline)
+  segapuit                    - segapuit
+  puitpellet                  - puitpellet
+  maagaas                     - maagaas
+  kütteõli                    - kerge kütteõli
+  vedelgaas                   - vedelgaas
+  kivisüsi                    - kivisüsi
+  turvas                      - turvas
+  biogaas                     - biogaas
+  muu                         - muu energiakandja
+  puudub                      - andmed puuduvad
+
+Energiaallikad (allikasTxt, valik levinumatest):
+  ahi, kamin, pliit           - tahke kütuse kolle
+  katel                       - katel
+  soojuspump                  - soojuspump
+  kaugkütte alajaam           - kaugküte ühendus
+  päikesepaneel               - PV-paneel
+  võrguühendus (liitumine)    - elektrivõrk
+
+3.5 Skripti kasutamine andmete uuesti kogumiseks
+--------------------------------------------------
+Vajalik:
+  - Python 3.10+
+  - pip install openpyxl requests
+  - XLSX fail samas kaustas
+  - Postman (refresh_token saamiseks)
+
+Käsud:
+
+  # Kuivkäivitus - loendab märgised, ei päri
+  python3 scrape_document_api.py --dry-run
+
+  # Test 10 märgisega
+  python3 scrape_document_api.py --test 10
+
+  # Täiskäivitus (~50 min kiirusel 0.1s/päring)
+  python3 scrape_document_api.py --delay 0.1
+
+  # Katkestatud käivituse jätkamine
+  python3 scrape_document_api.py --delay 0.1 --resume
+
+Skript:
+  - Küsib refresh_token käsurealt (saad Postmanist)
+  - Uuendab access_token automaatselt (kehtib 15 min)
+  - Salvestab toor-JSON iga märgise kohta (metadata/ ja energiaandmed/)
+  - Kirjutab CSV-faili jooksvalt
+  - Jätkamine (--resume) jätab juba tehtud märgised vahele
+  - 404/403 vead märgitakse lõpetatuks (ei ürita uuesti)
+
+Rate limit:
+  - Testitud kiirusel ~0.1 sek/päring ilma probleemideta
+  - ~7 800 märgist päritakse ~50 minutiga
+  - Suuremate partiide puhul kasuta mõistlikku viivitust (--delay 0.5)
+
+
+4. CSV VÄLJADE KIRJELDUS
+=========================
+
+carrier_data.csv - üks rida = üks energiakandja × üks aasta
+------------------------------------------------------------
+ehr_kood            - hoone EHR-kood (nt 120600126)
+dok_nr              - energiamärgise dokumendi number (nt "2411584/00450")
+etaKekType          - "ETA" või "KEK"
+etaKekVal           - ETA/KEK arvväärtus (kWh/m²a)
+energiaKlass        - energiaklass (A–H)
+hooneKategooria     - hoone kategooria (nt "Väikeelamu 120 kuni 220 ja ridaelamu")
+rekoAasta           - rekonstrueerimise aasta (kui olemas)
+periood             - tarbimisperiood (nt "2021 - 2023", KEK-märgistel)
+liik                - tehnosüsteemi liik (TEHNO_SOOJUSA, TEHNO_ELEKLIIK jne)
+techSystemId        - tehnosüsteemi ID EHR-is
+allikasKood         - energiaallika kood (nt 2503 = katel)
+allikasTxt          - energiaallika nimetus (nt "katel", "soojuspump")
+energiakandjaKood   - energiakandja kood (nt 2617 = segapuit)
+energiakandjaTxt    - energiakandja nimetus (nt "segapuit", "elekter")
+energiakandjaYhik   - ühik (nt "kWh")
+n_ehos              - mitu hooneosa kasutab sama tehnosüsteemi
+aasta               - konkreetne aasta (KEK: 2021, 2022, 2023; ETA: null)
+tarbitudKogus       - tarbitud kogus (kWh/a)
+tarbitudErikasutus  - tarbitud erikasutus (kWh/m²a)
+exporditudKogus     - eksporditud kogus, nt PV (kWh/a)
+exportEriKasutus    - eksporditud erikasutus (kWh/m²a)
+toodetudKogus       - toodetud kogus, nt PV (kWh/a)
+toodetudErikasutus  - toodetud erikasutus (kWh/m²a)
+
+
+5. HOONE KATEGOORIATE JAOTUS
+==============================
+
+Märgiste arv (ridades) hoone kategooria järgi:
+  Väikeelamu 120 kuni 220 ja ridaelamu:  16 936
+  Korterelamu:                           10 606
+  Väikeelamu 120:                         7 994
+  Väikeelamu 220:                         3 736
+  Kontorihoone:                           1 093
+  Muu hoone:                                657
+  Laohoone:                                 619
+  Kaubandushoone ja terminal:               606
+  Avalik hoone:                             518
+  Koolieelne lasteasutus:                   498
+  Majutushoone ja hoolekandeasutus:         481
+  Haridushoone:                             468
+  Ärihoone:                                 306
+  Tööstushoone:                             226
+  Ravihoone:                                119
+  Suure energiatarbega hoone:                77
+  Kasarmu:                                   20
+
+
+6. OLULISED MÄRKUSED
+=====================
+
+- See andmestik katab AINULT uue vormi märgiseid (dotyID 11583/11584),
+  mitte vana vormi märgiseid (dotyID 11566–11577). Vana vormi andmed
+  on kättesaadavad v2 buildingData API-st (vt eraldi kaust).
+
+- ETA = energiatõhususarv (arvutuslik, standardkasutusprofiilidega).
+  KEK = kaalutud energiaerikasutus (mõõdetud tegelikul tarbimisel põhinev).
+
+- KEK-märgistel on kuni 3 aastat andmeid iga energiakandja kohta
+  (aasta1, aasta2, aasta3). CSV-s on iga aasta eraldi real.
+
+- Erinevalt v2 API-st eristab Document API tõhusat ja tavalist
+  kaugkütet/kaugjahutust:
+    "soojus (tõhus kaugküte)" vs "soojus (kaugküte)"
+    "vesi (tõhus kaugjahutus)" vs "vesi (kaugjahutus)"
+
+- 170 märgist (2.2%) ei olnud API kaudu kättesaadavad:
+    166 × 404 (ei leitud)
+      4 × 403 (ligipääs keelatud)
+
+- Andmestik sisaldab nii kehtivaid kui kehtivuse kaotanud märgiseid
+  (vastavalt XLSX lähteandmetele).
+
+- tarbitudKogus ja tarbitudErikasutus on normaliseerimata (toor)
+  väärtused. KEK lõplik väärtus sisaldab ilmastiku-normaliseerimist.
+
+- Mõnel märgisel on energiakandja "puudub" (581 rida) - need on
+  tehnosüsteemid, mille tarbimine pole täidetud.
+
+- Document API vajab autentimist. Access token kehtib 15 min,
+  refresh token 30 min (sliding). Ilma kehtiva sessioonita andmeid
+  ei saa pärida.
+
+
+7. MÄRGISE FAILIDE JA LISADE ALLALAADIMINE
+============================================
+
+Lisaks energiakandjate andmetele on voimalik alla laadida ka margise
+PDF ja manused (lahteandmed, arvutustulemid, seletuskiri jm lisad).
+
+7.1 Failide loetelu (avalik, autentimist ei nõua)
+---------------------------------------------------
+  GET https://livekluster.ehr.ee/api/document/v1/document/{prefix}/{suffix}/files
+
+  Tagastab massiivi FileInfoDto objektidest:
+    id             - faili ID (vajalik allalaadimiseks)
+    fileName       - faili nimi (nt "Lahteandmed.pdf")
+    docType        - faili tuup ("Lahteandmed", "Arvutustulemid",
+                     "Seletuskiri", "Muu lisa", "Dokument")
+    attachmentType - "P" = allkirjastatud .asice konteiner,
+                     muud = manused (lisad)
+    uploader       - uploija nimi
+    date           - uleslaadimise kuupaev
+
+  ETA-margistel on tyypiliselt 3-7 faili (lahteandmed, tulemused,
+  seletuskiri, suvised lisad jne).
+  KEK-margistel on tyypiliselt ainult allkirjastatud .asice.
+
+7.2 Margise PDF (avalik, autentimist ei nõua)
+----------------------------------------------
+  GET https://livekluster.ehr.ee/api/document/v1/pdf/document/nonpreview/{prefix}/{suffix}
+
+  EHR genereerib standardse margise PDF jooksvalt (iText).
+  Toimib alati. Sisu:
+    ETA-margised (3 lk): esikylg, koondinfo, energiakandjate tabel
+    KEK-margised (4 lk): esikylg, koondinfo, energiakandjate tabel,
+                          tarbimisperioodide andmed
+
+  NB! Alternatiivne endpoint /archive/pdf tagastab eelsalvestatud PDF-i,
+  kuid pole usaldusvaarne - kui arhiivi pole, tagastab vealehekylje PDF-ina
+  ("Antud numbriga dokumendi pdf faili ei leidnud"). Kasuta /nonpreview.
+
+7.3 Manuste allalaadimine (autentimine vajalik)
+------------------------------------------------
+  GET https://livekluster.ehr.ee/api/file-upload-api/v1/file/{fileId}
+
+  Tagastab faili binaarsisuna (application/octet-stream).
+  Vajab Bearer token't (sama OAuth2/TARA autentimine nagu p 3.3).
+
+  Alternatiivne endpoint dokumendi kontekstiga:
+  GET https://livekluster.ehr.ee/api/file-upload-api/v1/{prefix}/{suffix}/file/{fileId}
+
+7.4 Skript (download_cert_files.py)
+-------------------------------------
+  # Ainult failide loetelu (autentimist ei vaja)
+  python3 download_cert_files.py --list-only 2411583/00052
+
+  # Ainult margise PDF (autentimist ei vaja)
+  python3 download_cert_files.py --pdf-only 2411583/00052
+
+  # Koik failid koos lisadega (vajab autentimist)
+  python3 download_cert_files.py 2411583/00052 2411584/00450
+
+  # Partii failist
+  python3 download_cert_files.py --from-file dok_nrs.txt

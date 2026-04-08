@@ -1,0 +1,22 @@
+# Data outputs (not included in repo)
+*.csv
+*.xlsx
+*.json
+
+# Downloaded files
+downloaded_files/
+
+# Scrape state
+scrape_output/
+bulk_raw/
+metadata/
+energiaandmed/
+tokens.json
+progress.json
+errors.json
+
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.env
